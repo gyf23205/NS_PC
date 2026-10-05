@@ -16,7 +16,7 @@ class MPC_CBF_Map_Unicycle:
     def __init__(self, id, dt ,N, v_lim, omega_lim,  
                  Q, R, flag_cbf, init_state, world_size, 
                  increase = 0.05, decay = 0.001, obstacles= None,  obs_diam = 3, len_grid = 1.,
-                 r_d = 0.5, r_c=2.0, r_s=5, alpha=0.005, dev='cuda'):
+                 r_d = 0.5, r_c=2.0, r_s=5, r_w=6, alpha=0.005, dev='cuda'):
         '''
         Inputs:
         dt: Scalar, computing period of the MPC solver.
@@ -30,6 +30,7 @@ class MPC_CBF_Map_Unicycle:
         r_d: Scalar. Radius of danger, i.e., collision radius.
         r_c: Scalar. Communication radius.
         r_s: Integer for square shape sensing regions. Sensing radius. Grids whose center locates in this range is considered as been "checked" by the robot. Heat of that grid is set to 0.
+        r_w: Scalar. Waypoint radius. The next waypoint is chosen among grids whose center locates in this range.
         alpha: Positive scalar for class-K function.
         '''
         self.id = id # 0 ~ N-1
@@ -66,6 +67,7 @@ class MPC_CBF_Map_Unicycle:
         self.r_d = r_d
         self.r_c = r_c
         self.r_s = r_s
+        self.r_w = r_w
         self.obs_diam = obs_diam
         self.flag_cbf = flag_cbf # Bool flag to enable obstacle avoidance
         self.alpha= alpha # Parameter for scalar class-K function, must be positive
@@ -126,8 +128,62 @@ class MPC_CBF_Map_Unicycle:
             agents[i].heatmap_received.append(self.heatmap.copy())
 
     def update_local_heatmap(self, obs):
-        mask = obs > 0
+        '''
+        Overwrite the local heatmap with the observed heat of grids inside the sensing radius.
+        obs: Array with the same size of the world. Only entries inside the sensing radius are used.
+        '''
+        mask = self.grid_agents_dist() < self.r_s # Mask by sensing range rather than obs > 0, so zero-heat grids are also observed
         self.heatmap[mask] = obs[mask]
+
+    def sensed_obstacle_cells(self):
+        '''
+        Grids inside the safety circle (same radius as the CBF) of obstacles whose safety circle meets the sensing disc.
+        Only locally sensed obstacles are used. Returns a bool array with the size of the world.
+        '''
+        cells = np.zeros(self.size_world, dtype=bool)
+        if self.obstacles is None:
+            return cells
+        safety = self.r_d / 2 + self.obs_diam / 2
+        for ox, oy, _ in self.obstacles:
+            if np.hypot(ox - self.states[0], oy - self.states[1]) < self.r_s + safety:
+                cells |= np.hypot(self.x_coord - ox, self.y_coord - oy) < safety
+        return cells
+
+    def valid_waypoints(self):
+        '''
+        Grids that can be chosen as the next waypoint: inside the waypoint radius r_w and not inside a sensed obstacle.
+        Only obstacles within the sensing radius are known, so grids beyond r_s may still lie inside an unsensed obstacle (see waypoint_blocked).
+        Returns a flat bool array in row-major order (same indexing as utils.action2waypoints).
+        '''
+        in_range = self.grid_agents_dist() < self.r_w
+        valid = in_range & ~self.sensed_obstacle_cells()
+        if not valid.any(): # Fallback: ignore obstacles rather than having no valid waypoint
+            valid = in_range
+        return valid.flatten()
+
+    def waypoint_blocked(self, goal):
+        '''
+        True if the waypoint (a grid center) lies inside a sensed obstacle, i.e. valid_waypoints() would now exclude it.
+        Used to drop a waypoint once the obstacle around it is sensed.
+        '''
+        col, row = int(goal[0] // self.len_grid), int(goal[1] // self.len_grid)
+        return bool(self.sensed_obstacle_cells()[row, col])
+
+    def build_observation(self, agents):
+        '''
+        Input of the decision network, built from local and communicated information only. Returns a (1, 7, height, width) tensor:
+        heatmap, cov_lvl, own position, cos(heading), sin(heading), sensed obstacles, neighbors' positions.
+        Positions are Gaussians exp(-d^2/r_s^2) of the distance, which stay in [0, 1] for any map size.
+        '''
+        own = np.exp(-self.grid_agents_dist()**2 / self.r_s**2)
+        neighbors = np.zeros(self.size_world)
+        for j in (self.neighbors if self.neighbors is not None else []):
+            if agents[j].id != self.id:
+                neighbors += np.exp(-agents[j].grid_agents_dist()**2 / self.r_s**2)
+        obs = np.stack([self.heatmap, self.cov_lvl, own,
+                        np.full(self.size_world, np.cos(self.states[2])), np.full(self.size_world, np.sin(self.states[2])),
+                        self.sensed_obstacle_cells().astype(float), neighbors])
+        return torch.tensor(obs, dtype=torch.float32, device=self.dev).unsqueeze(0)
 
     def get_discount_cost(self, costs):
         discounts = torch.tensor([hypers.discount**(i+1) for i in range(len(costs))])
@@ -182,6 +238,11 @@ class MPC_CBF_Map_Unicycle:
 
 
     def shift_timestep(self, h, time, state, control):
+        '''
+        Propagate the plant one step by applying the first MPC control.
+        state: Current state, shape (n_states, 1). Not the predicted trajectory, or every column is stepped.
+        control: MPC control sequence, shape (n_controls, N).
+        '''
         # delta_state = self.f(state, control[:, 0])
         # next_state = casadi.DM.full(state + h * delta_state)
         # next_time = time + h
@@ -267,10 +328,13 @@ class MPC_CBF_Map_Unicycle:
         opts = {
             'ipopt': {
                 'sb': 'yes',
-                'max_iter': 2000,
+                'max_iter': 200,
                 'print_level': 0,
-                'acceptable_tol': 1e-8,
-                'acceptable_obj_change_tol': 1e-6
+                # Loose tolerances: the solution only needs to track a reference path, not reach 1e-8 optimality
+                'tol': 1e-4,
+                'acceptable_tol': 1e-3,
+                'acceptable_iter': 5,
+                'acceptable_obj_change_tol': 1e-4
             },
             'print_time': 0,
         }
@@ -301,6 +365,15 @@ class MPC_CBF_Map_Unicycle:
 
             lbg[self.n_states * (self.N + 1):] = -casadi.inf
             ubg[self.n_states * (self.N + 1):] = 0
+
+            # Only enforce the CBF for obstacles within the sensing radius. Rows are ordered as [horizon step k][obstacle j], see setup()
+            pos = np.array(X0[0:2, 0]).flatten()
+            obs_xy = np.array([obs[0:2] for obs in self.obstacles])
+            dist_edge = np.linalg.norm(obs_xy - pos, axis=1) - self.obs_diam / 2
+            unsensed = np.where(dist_edge > self.r_s)[0]
+            for k in range(self.N):
+                for j in unsensed:
+                    ubg[self.n_states * (self.N + 1) + k * len(self.obstacles) + j] = casadi.inf
         else:
             lbg = casadi.DM.zeros((self.n_states * (self.N+1)))
             ubg = -casadi.DM.zeros((self.n_states * (self.N+1)))

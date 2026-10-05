@@ -14,7 +14,12 @@ import pickle
 mpl.rcParams['font.size'] = 14
 mpl.rcParams['text.usetex'] = True
 
-def simulate(world, n_agents, cat_states_list, heatmaps, cov_lvls, goals, obstacles, num_frames, init_list, save, save_path):
+def simulate(world, n_agents, cat_states_list, heatmaps, cov_lvls, goals, obstacles, num_frames, init_list, save, save_path, fps=50,
+             obs_radius=None, safety_radius=None):
+    '''
+    obs_radius: Radius to draw the obstacles with. None uses the third element of each obstacle tuple.
+    safety_radius: If given, also draws the CBF safety circle (r_d/2 + obs_diam/2) of each obstacle as a dashed outline.
+    '''
     def plot_heatmap(world, i):
         '''
         Inputs:
@@ -130,11 +135,11 @@ def simulate(world, n_agents, cat_states_list, heatmaps, cov_lvls, goals, obstac
     scat.set_color(colors)
     # Obstacles
     for (ox, oy, obsr) in obstacles:
-        circle = plt.Circle((ox, oy), obsr, color='r')
-        ax[0].add_patch(circle)
-
-        circle1 = plt.Circle((ox, oy), obsr, color='r')
-        ax[1].add_patch(circle1)
+        radius = obsr if obs_radius is None else obs_radius
+        for a in ax:
+            a.add_patch(plt.Circle((ox, oy), radius, color='dimgray'))
+            if safety_radius is not None:
+                a.add_patch(plt.Circle((ox, oy), safety_radius, fill=False, edgecolor='white', linestyle='--', linewidth=1.5))
 
     # create lines:
     #   path
@@ -172,9 +177,11 @@ def simulate(world, n_agents, cat_states_list, heatmaps, cov_lvls, goals, obstac
              ax=ax[1], orientation='vertical',fraction=0.046, pad=0.04, label='Coverage level')
     
     legend_elements = [Line2D([0], [0], marker='>', color='y', markerfacecolor='y', markersize=15, label='Robots'),
-                       Line2D([0], [0], marker='o',color='r', markerfacecolor='r', markersize=15,label='Obstacles',),
+                       Line2D([0], [0], marker='o', color='dimgray', markerfacecolor='dimgray', linestyle='', markersize=15, label='Obstacles'),
                    Line2D([0], [0], marker='x',color='g', markerfacecolor='g', markersize=15,label='MPC Predicted Path',),
                    ]
+    if safety_radius is not None:
+        legend_elements.append(Line2D([0], [0], color='white', linestyle='--', linewidth=1.5, label='Obstacle safety radius'))
 
     ax[0].legend(handles=legend_elements, loc='upper right')
 
@@ -188,7 +195,7 @@ def simulate(world, n_agents, cat_states_list, heatmaps, cov_lvls, goals, obstac
         repeat=False
     )
     if save == True:
-        sim.save(save_path, writer='ffmpeg', fps=50)
+        sim.save(save_path, writer='ffmpeg', fps=fps)
     # plt.show()
     return sim
 
@@ -211,7 +218,7 @@ def plot_cov(cov_lvls, heatmaps):
     plt.legend(['low importance', 'high importance', 'weighted mean'])
     plt.show()
     
-def animate_probs(probs, size_world, save=False, save_path='probs_anim.mp4'):
+def animate_probs(probs, size_world, save=False, save_path='probs_anim.mp4', fps=5):
     """
     Animate the probabilities of each agent over time.
     probs: list of np arrays, each of shape (n_agent, size_world[0]*size_world[1])
@@ -257,7 +264,7 @@ def animate_probs(probs, size_world, save=False, save_path='probs_anim.mp4'):
     )
    
     if save:
-        anim.save(save_path, writer='ffmpeg', fps=5)
+        anim.save(save_path, writer='ffmpeg', fps=fps)
     # plt.show()
     return anim
 

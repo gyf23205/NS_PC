@@ -5,7 +5,7 @@ import pypose as pp
 import matplotlib.pyplot as plt
 
 
-class Unicycle(pp.module.NLS):
+class UnicyclePP(pp.module.NLS):
     def __init__(self, id, dt, init_states, v_lim=1, omega_lim=torch.pi/4, r_d = 0.5, r_c=2.0, r_s=5, alpha=0.005, dev='cuda'):
         super().__init__()
         # Dynamics
@@ -65,7 +65,7 @@ if __name__=='__main__':
     init_states = torch.tensor([1., 2., 0.], device=dev).unsqueeze(0)
     init_control = torch.tile(torch.tensor([0., 0.], device=dev), (n_batch, T, 1))
 
-    unicycle = Unicycle(0, dt, init_states.squeeze())
+    unicycle = UnicyclePP(0, dt, init_states.squeeze())
     MPC = pp.module.MPC(unicycle, Q, p, T).to(dev)
     states = []
     for i in range(40):

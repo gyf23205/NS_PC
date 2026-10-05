@@ -100,7 +100,20 @@ class GridWorld(object):
         self.cov_lvl[self.cov_lvl < 0] = 0
         self.cov_lvl[self.cov_lvl > self.cov_max] = self.cov_max
         # self.cov_lvl = np.ones_like(self.heatmap)
-        
+
+    def get_agent_gains(self, cov_before):
+        '''
+        Coverage gain produced by each agent in the last step(), used as per-agent reward.
+        The gain of a grid over "no agent there" is split equally among the agents covering it, weighted by heat and summed over each agent's covered grids.
+        Normalized by the maximum gain per step (a full sensing disc of uncovered grids with heat 1), so each gain is in [0, ~1].
+        cov_before: cov_lvl before step().
+        '''
+        covered = np.array(self.grid_agents_dist()) < self.agent_rs # (n_agents, height, width)
+        n_cover = covered.sum(axis=0)
+        gain = self.cov_lvl - np.clip(cov_before - self.decay, 0, self.cov_max)
+        share = np.where(n_cover > 0, gain / np.maximum(n_cover, 1), 0)
+        gains = (self.heatmap * share * covered).sum(axis=(1, 2))
+        return gains / (self.increase * np.pi * self.agent_rs**2 / self.len_grid**2)
     
     def add_agents(self, agents):
         self.agents = agents
@@ -159,39 +172,36 @@ class GridWorld(object):
     
     
 
-class GridFireWorld(GridWorld):
-    def __init__(self, size_world, len_grid, rate, obstacles, init_fire):
+class GridWorldSepAgents:
+    def __init__(self, size_world, len_grid, heatmap, obstacles, decay=0.001, increase=0.05, alpha=-5) -> None:
         '''
-        rate: Rate of temprature decaying
-        init_fire: The initial position of fire source
+        The left-up is (0, 0). Down and right are positive directions for y and x.
+        size: 2-D integer array. Size of the grid world.
+        len_grid: Edge length of each square grid.
+        rate: 2-D array with the same size of heatmap, indicating the changing rate of each grid.
+        decay: Decaying rate of coverage level
+        increase: Increasing rate of coverage level when been covered by agents. cov_lvl += increase * n_agents_covering.
         '''
-        super().__init__(size_world, len_grid, rate, obstacles)
-        self.pos_fire = init_fire
-        self.temp_min = 0
-
-
-    def step_heatmap(self):
-        step = np.random.choice(np.arange(0, 4), 1)
-        right = np.min(self.size_world[0], self.pos_fire[0]+1)
-        left = np.max(0, self.pos_fire[0]-1)
-        down = np.min(self.size_world[1], self.pos_fire[0]+1)
-        up = np.max(0, self.pos_fire[0]-1)
-        if step == 0:
-            self.pos_fire[0] = right
-        elif step == 1:
-            self.pos_fire[0] = left
-        elif step == 2:
-            self.pos_fire[1] = down
-        elif step == 3:
-            self.pos_fire[1] = up
-
-        self.heatmap -= self.rate # Tempture decreasing in this world
-        self.heatmap[self.heatmap < self.cov_max] = self.temp_min
-        self.heatmap_pad = np.pad(self.heatmap, np.ceil(self.agents[0].r_s))
-        self.heatmap[left:right, up:down] = self.cov_max
+        self.size_world = size_world
+        self.obstacle = obstacles
+        self.heatmap = heatmap
+        self.cov_lvl = np.zeros_like(self.heatmap) # Coverage level, naturally decay. Increase when a grid been checked.
+        self.heatmap_pad = None
+        self.agents = []
+        self.env_state = None
+        self.cov_max = 1
+        self.heat_max = 1
+        self.decay = decay
+        self.increase = increase
+        self.len_grid = len_grid
+        self.agent_rs = None
+        self.alpha = alpha
+        self.x_coord = 0.5 * len_grid + np.repeat(np.arange(size_world[1])[None, :] * len_grid, size_world[0], axis=0)
+        self.y_coord = 0.5 * len_grid + np.repeat(np.arange(size_world[0])[:, None] * len_grid, size_world[1], axis=1)
         
-    def get_cost_dist2fire(self):
-        return
+
+    def update_neighbors(self, dist, r_c):
+        self.neighbors = np.where(dist <= r_c)[0]
 
 
 

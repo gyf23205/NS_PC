@@ -37,6 +37,47 @@ class GraphConvNet(nn.Module):
         return x
 
 
+class GCNDistributedMap(nn.Module):
+    def __init__(self, size_world, dim_embed, n_rel, n_head=8):
+        super().__init__()
+        self.size_world = size_world
+        self.dim_map = size_world[0] * size_world[1]
+        self.conv = nn.Conv2d(2, 1, 3)
+        h_out = size_world[0] - 2
+        w_out = size_world[1] - 2
+        self.fc1 = nn.Linear(2*h_out*w_out, dim_embed)
+        # self.pool = nn.MaxPool2d(3)
+        self.pos_embed = nn.Linear(3, dim_embed)
+        self.relations = nn.ModuleList([nn.MultiheadAttention(dim_embed, n_head, bias=False) for _ in range(n_rel)])
+        self.layernorms = nn.ModuleList([nn.LayerNorm(dim_embed) for _ in range(2*n_rel)])
+        self.ffs1 = nn.ModuleList([nn.Linear(dim_embed, dim_embed, bias=False) for _ in range(n_rel)])
+        self.ffs2 = nn.ModuleList([nn.Linear(dim_embed, dim_embed, bias=False) for _ in range(n_rel)])
+        self.out = nn.Linear(dim_embed, 3) # output 3 normalized values, x, y, theta
+
+    def forward(self, maps, pos_neighbors):
+        batch_size = maps.size(0)
+        maps = self.conv(maps)
+        maps = F.leaky_relu(self.fc1(maps.view(1, -1)))
+        # maps = self.pool(maps)
+        pos_all = self.pos_embed(pos_neighbors)  # (n_neighbors, dim_embed)
+        x = F.leaky_relu(pos_all)
+        x = torch.cat([x, maps], dim=0) # (n_neighbors + 1, dim_embed)
+        for i in range(self.n_rel):
+            res1 = x
+            x, _ = self.relations[i](x.unsqueeze(0), x.unsqueeze(0), x.unsqueeze(0))
+            x = x.squeeze(0)
+            x = x + res1
+            x = self.layernorms[i](x)
+            res2 = x
+            x = self.ffs2[i](F.leaky_relu(self.ffs1[i](x)))
+            x = x + res2
+            x = self.layernorms[i+self.n_rel](x)
+        target = torch.sigmoid(self.out(x))
+        return target
+
+    def embed_observe(self, nothing):
+        return
+
 class GCNPos(nn.Module):
     def __init__(self, n_embed_channel, size_kernal, dim_observe, size_world, n_rel, n_head=8):
         super().__init__()
