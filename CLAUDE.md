@@ -13,7 +13,9 @@ Decentralized persistent coverage. Each agent picks its next waypoint with a neu
 - `src/archive/`: old experiments. Ignore.
 
 ## Current project
-Replace score-function gradients (PPO) with analytic gradients through the MPC and the coverage dynamics, then add a tail (CVaR) coverage objective. The plan and its status are in `docs/plan_diff_mpc.md`. Work on one phase at a time, and update the Status section there when a phase is done.
+Since 2026-12-06: study how communication changes coverage in the PPO pipeline (communication radius r_c, waypoint sharing with `--share-waypoints`). Progress, open problems and next steps are in `docs/status.md`; keep it up to date. The tools are `src/eval_ppo.py`, `src/sweep_rc.py` and `src/sweep_rc_sharing.py`, and the training run is described in `docs/train_distributed_ppo.md`.
+
+On hold: replace score-function gradients (PPO) with analytic gradients through the MPC and the coverage dynamics, then add a tail (CVaR) coverage objective. The plan and its status are in `docs/plan_diff_mpc.md` (Phase 0 done). When it resumes, work on one phase at a time, and update the Status section there when a phase is done.
 
 ## Conventions
 - Platform: Windows. Python with numpy, torch, casadi, wandb.

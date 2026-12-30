@@ -2,6 +2,8 @@
 
 Goal: train the waypoint policy by differentiating a team coverage objective through the MPC and the coverage dynamics (SHAC-style short-horizon actor-critic), first on mean coverage and then on a tail (CVaR) objective. Compare against PPO (the current method), MAPPO with a team reward, and REINFORCE with a control variate (the iMTSP estimator).
 
+> **On hold since 2026-12-06.** Phase 0 is done and Phases 1–5 are not started. The current work (communication radius and waypoint sharing in the PPO pipeline) is described in `docs/status.md`.
+
 Work on one phase at a time. Each phase ends with its acceptance check passing and the Status section updated.
 
 ## Phase 0: Housekeeping and metrics
@@ -43,6 +45,7 @@ Work on one phase at a time. Each phase ends with its acceptance check passing a
 
 ## Status
 - Phase 0: done (2026-11-03). Results below. Reproduce with `python src/eval_ppo.py --checkpoint results/saved_models/<model>.tar` in the `NS_PC` conda environment.
+- Phases 1–5: not started (on hold, see the note at the top).
 
 ### Phase 0 results (PPO checkpoint)
 Checkpoint: `model_agent4_epoch40_distributed_ppo_shuffled_clipped_2026-09-28_rw6_last.tar` (last epoch, not the best-reward checkpoint).
