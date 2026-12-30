@@ -1,4 +1,5 @@
 import os
+import argparse
 from tqdm import tqdm
 import casadi
 import torch
@@ -43,6 +44,7 @@ def start_decision(agent, agents):
     dist = Categorical(logits=logits.squeeze(0).masked_fill(~mask, float('-inf')))
     action = dist.sample()
     xy_goal = action2waypoints(action, size_world, len_grid).cpu().numpy()
+    agent.set_waypoint(xy_goal) # Sent to neighbors only if the agent was built with share_waypoints=True
     theta_goal = np.arctan2(xy_goal[1] - agent.states[1], xy_goal[0] - agent.states[0]) # plan_dubins_path expects radians
     # Dubins takes curvature (1/turning radius), and its step_size is scaled by curvature: v*dt/r gives v*dt meters between points
     path_x, path_y, path_yaw, _, _ = plan_dubins_path(agent.states[0], agent.states[1], agent.states[2],
@@ -90,6 +92,7 @@ def collect_trajectory(world, n_decisions):
     decisions = [None] * n_agents # Open decision of each agent
     buffers = [[] for _ in range(n_agents)] # Closed decisions of each agent, in time order
     rewards_step, agent_rewards_step = [], []
+    coverages_step, cvars_step = [], []
     n_closed, n_reached, n_blocked = 0, 0, 0
     pbar = tqdm(total=n_decisions, desc="Collecting decisions")
     while n_closed < n_decisions:
@@ -126,6 +129,8 @@ def collect_trajectory(world, n_decisions):
         # Each open decision collects the discounted coverage gain produced by its own agent (per-agent reward)
         # The world reward is kept as the performance measure
         rewards_step.append(world.get_reward_mean(thre=thre))
+        coverages_step.append(world.mean_coverage())
+        cvars_step.append(world.cvar_uncovered(cvar_alpha))
         gains = world.get_agent_gains(cov_before)
         agent_rewards_step.append(np.mean(gains))
         for i, d in enumerate(decisions):
@@ -135,7 +140,8 @@ def collect_trajectory(world, n_decisions):
 
     bootstrap_values = [d['value'] for d in decisions]
     stats = {'mean_reward': np.mean(rewards_step), 'mean_agent_reward': np.mean(agent_rewards_step), 'reached_frac': n_reached / n_closed, 'blocked_frac': n_blocked / n_closed,
-             'decision_steps': np.mean([d['steps'] for b in buffers for d in b])}
+             'decision_steps': np.mean([d['steps'] for b in buffers for d in b]),
+             'mean_coverage': np.mean(coverages_step), 'cvar_uncovered': np.mean(cvars_step)}
     return buffers, bootstrap_values, stats
 
 def process_trajectory(buffers, bootstrap_values):
@@ -213,8 +219,23 @@ def ppo_update(optimizer, obs, masks, actions, old_log_probs, advantages, return
 
 
 if __name__=='__main__':
+    # Opt-in command line overrides. The defaults reproduce the baseline run
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--r-c', type=float, default=50, help='Communication radius. 50 exceeds the world diagonal 42.4, so the default graph is complete')
+    parser.add_argument('--run-tag', default='rw6', help="Suffix of the model file and W&B run names ('' for none)")
+    parser.add_argument('--share-waypoints', action='store_true', help='Agents send their current waypoints to neighbors (8-channel observation)')
+    parser.add_argument('--epochs', type=int, default=40, help='Epochs to train in this run')
+    parser.add_argument('--decisions-per-rollout', type=int, default=1024, help='Decisions over all agents per rollout')
+    parser.add_argument('--no-save', action='store_true', help='Do not write checkpoints (for smoke tests)')
+    parser.add_argument('--seed', type=int, default=None,
+                        help='Seed of torch and numpy. Default: torch seed 1 and numpy unseeded (random initial states), as in the baseline')
+    parser.add_argument('--model-name', default=None, help='Replaces the generated name of the checkpoint files and the TensorBoard folder')
+    cli = parser.parse_args()
+
     # Set training to be deterministic
-    seed = 1
+    seed = 1 if cli.seed is None else cli.seed
+    if cli.seed is not None:
+        np.random.seed(cli.seed) # The initial agent states are drawn with numpy
     torch.manual_seed(seed)
     torch.cuda.manual_seed(seed)
     torch.backends.cudnn.deterministic = True
@@ -224,8 +245,9 @@ if __name__=='__main__':
     # Exvironment settings
     dev = 'cuda' if torch.cuda.is_available() else 'cpu'
     n_agents = 4
-    epochs = 40 # Epochs to train in this run
-    run_tag = 'rw6' # Suffix of the model file and W&B run names, to tell runs of the same date apart ('' for none)
+    epochs = cli.epochs # Epochs to train in this run
+    # Suffix of the model file and W&B run names, to tell runs of the same date apart ('' for none). A non-default r_c is added to it
+    run_tag = '_'.join(t for t in (cli.run_tag, f'rc{cli.r_c:g}' if cli.r_c != 50 else '', 'wp' if cli.share_waypoints else '') if t)
     # Resume a previous run: loads the checkpoint and continues its W&B run. Set resume_path = None to start a new run
     resume_path = None # e.g. 'results/saved_models/model_<affix>_last.tar'
     resume_run_id = None # W&B run to continue, e.g. '1dljai4m'
@@ -248,6 +270,8 @@ if __name__=='__main__':
     date = datetime.now().strftime("%Y-%m-%d")
     world = GridWorld(size_world, len_grid, heatmap, obstacles=None)
     affix = f'agent{n_agents}_epoch{start_epoch + epochs}_distributed_ppo_shuffled_clipped' + f'_{date}' + (f'_{run_tag}' if run_tag else '')
+    if cli.model_name:
+        affix = cli.model_name
     writer = SummaryWriter(log_dir='runs/overfitting/' + affix)
 
     # Training settings
@@ -259,9 +283,10 @@ if __name__=='__main__':
     lr = 1e-3
     ppo_epochs = 20
     mini_batch_size = 256 # One sample is one decision of one agent. 1024 / 256 x ppo_epochs = 80 updates per epoch, as before the asynchronous change
-    decisions_per_rollout = 1024 # Decisions over all agents per rollout (was 256 synchronous steps x 4 agents)
+    decisions_per_rollout = cli.decisions_per_rollout # Decisions over all agents per rollout (was 256 synchronous steps x 4 agents)
     c1 = 0.6 # 0.5
     c2 = 0.01
+    cvar_alpha = 0.1 # Tail fraction of the logged CVaR metric. Logging only, the reward does not use it
 
     # MPC settings
     Q_x = 10
@@ -271,7 +296,7 @@ if __name__=='__main__':
     R_omega = 0.01
     r_s = 3 # Sensing radius
     r_w = 6 # Waypoint radius: the next waypoint is chosen within this distance
-    r_c = 50
+    r_c = cli.r_c # Communication radius
     dt = 0.1
     N = 30
     r = 1 # Dubins turning radius
@@ -283,16 +308,18 @@ if __name__=='__main__':
     R = [R_v, R_omega]
     obstacles = [(14,4,0), (18,15,0), (6,19,0), (29, 44,0), (38,15,0), (36,29,0), (25, 26,0)]
 
-    save = True
+    save = not cli.no_save
 
     # Initialize wandb
-    wandb.login(key='1888b9830153065d084181ffc29812cd1011b84b')
+    wandb.login(key=os.environ.get('WANDB_API_KEY')) # None: wandb uses the key saved by `wandb login` (_netrc)
     config = {
         "n_agents": n_agents,
         "net": "FCNActorCritic",
         "reward_type": "per-agent coverage gain",
         "r": r,
         "r_w": r_w,
+        "r_c": r_c,
+        "share_waypoints": cli.share_waypoints,
         "epochs": epochs,
         "t_max": t_max,
         "reach_tol": reach_tol,
@@ -303,7 +330,8 @@ if __name__=='__main__':
         "mini_batch_size": mini_batch_size,
         "decisions_per_rollout": decisions_per_rollout,
         "c1": c1,
-        "c2": c2
+        "c2": c2,
+        "cvar_alpha": cvar_alpha
     }
     if resume_run_id is None:
         wandb.init(project="NSPC", name="distributed-ppo" + date + (f"-{run_tag}" if run_tag else ""), config=config)
@@ -320,10 +348,11 @@ if __name__=='__main__':
     state_init = np.concat((x_init, y_init, theta_init), axis=-1)
     # state_init = np.array([[15, 15, 3*np.pi/4],[15, 15, -np.pi/4],[15, 15, np.pi/4]])
     # t0_list = [0 for i in range(n_agents)]
-    agents = [MPC_CBF_Map_Unicycle(i, dt, N, v_lim, omega_lim, Q, R, init_state=state_init[i, :], world_size=size_world, obstacles=obstacles, flag_cbf=True, r_s=r_s, r_w=r_w, r_c=r_c) for i in range(n_agents)]
+    agents = [MPC_CBF_Map_Unicycle(i, dt, N, v_lim, omega_lim, Q, R, init_state=state_init[i, :], world_size=size_world, obstacles=obstacles, flag_cbf=True, r_s=r_s, r_w=r_w, r_c=r_c,
+                                   share_waypoints=cli.share_waypoints) for i in range(n_agents)]
     # decisionNN = GraphConvNet(hypers.n_embed_channel, size_kernal=3, dim_observe=2*r_s, size_world=size_world, n_rel=hypers.n_rel, n_head=4).to(dev)
     # decisionNN = GCNPos(hypers.n_embed_channel, size_kernal=3, dim_observe=2*r_s, size_world=size_world, n_rel=hypers.n_rel, n_head=4).to(dev)
-    decisionNN = FCNActorCritic(in_channels=7).to(dev) # Weights do not depend on the map size
+    decisionNN = FCNActorCritic(in_channels=8 if cli.share_waypoints else 7).to(dev) # Weights do not depend on the map size
     for i in range(n_agents):
         # During the training time, all the agents share the same decision network. Modify this configuration can achieve distributed learning.
         agents[i].decisionNN = decisionNN
@@ -365,6 +394,8 @@ if __name__=='__main__':
             "epoch": ep,
             "mean_reward": rewards,
             "mean_agent_reward": stats['mean_agent_reward'],
+            'mean_coverage': stats['mean_coverage'],
+            'cvar_uncovered': stats['cvar_uncovered'],
             'return': current_return,
             'reached_frac': stats['reached_frac'],
             'blocked_frac': stats['blocked_frac'],

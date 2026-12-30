@@ -16,7 +16,7 @@ class MPC_CBF_Map_Unicycle:
     def __init__(self, id, dt ,N, v_lim, omega_lim,  
                  Q, R, flag_cbf, init_state, world_size, 
                  increase = 0.05, decay = 0.001, obstacles= None,  obs_diam = 3, len_grid = 1.,
-                 r_d = 0.5, r_c=2.0, r_s=5, r_w=6, alpha=0.005, dev='cuda'):
+                 r_d = 0.5, r_c=2.0, r_s=5, r_w=6, alpha=0.005, dev='cuda', share_waypoints=False):
         '''
         Inputs:
         dt: Scalar, computing period of the MPC solver.
@@ -32,6 +32,8 @@ class MPC_CBF_Map_Unicycle:
         r_s: Integer for square shape sensing regions. Sensing radius. Grids whose center locates in this range is considered as been "checked" by the robot. Heat of that grid is set to 0.
         r_w: Scalar. Waypoint radius. The next waypoint is chosen among grids whose center locates in this range.
         alpha: Positive scalar for class-K function.
+        share_waypoints: Bool. If True, the agent sends its current waypoint to its neighbors with its maps, and build_observation
+            adds an 8th channel with the waypoints received from neighbors. False keeps the 7-channel observation.
         '''
         self.id = id # 0 ~ N-1
         self.dt = dt # Period
@@ -75,6 +77,10 @@ class MPC_CBF_Map_Unicycle:
         self.neighbors = None
         self.local_embed = None
         self.dev = dev
+        self.share_waypoints = share_waypoints
+        self.waypoint = None # Current waypoint (x, y), set by set_waypoint when a decision starts
+        self.waypoints_received = {} # Sender id -> waypoint, filled by neighbors during share_local_maps
+        self.neighbor_waypoints = {} # Waypoints received at the last communication round, used by build_observation
         # Setup with initialization params
         self.setup()
 
@@ -100,6 +106,9 @@ class MPC_CBF_Map_Unicycle:
         self.cov_lvl = np.max(self.cov_lvl_received, axis=0)
         self.heatmap_received = []
         self.cov_lvl_received = []
+        # Only waypoints of current neighbors are kept: a waypoint received in an earlier round is dropped once its sender is out of range
+        self.neighbor_waypoints = self.waypoints_received
+        self.waypoints_received = {}
 
     def grid_agents_dist(self):
         dx = self.x_coord - self.states[0]
@@ -126,6 +135,15 @@ class MPC_CBF_Map_Unicycle:
         for i in self.neighbors:
             agents[i].cov_lvl_received.append(self.cov_lvl.copy())
             agents[i].heatmap_received.append(self.heatmap.copy())
+            if self.share_waypoints and self.waypoint is not None and agents[i].id != self.id:
+                agents[i].waypoints_received[self.id] = np.array(self.waypoint, dtype=float).copy()
+
+    def set_waypoint(self, goal):
+        '''
+        Record the waypoint of the decision that just started. It is sent to neighbors at the next communication round.
+        goal: Array (x, y) of the waypoint.
+        '''
+        self.waypoint = np.array(goal, dtype=float).copy()
 
     def update_local_heatmap(self, obs):
         '''
@@ -174,6 +192,8 @@ class MPC_CBF_Map_Unicycle:
         Input of the decision network, built from local and communicated information only. Returns a (1, 7, height, width) tensor:
         heatmap, cov_lvl, own position, cos(heading), sin(heading), sensed obstacles, neighbors' positions.
         Positions are Gaussians exp(-d^2/r_s^2) of the distance, which stay in [0, 1] for any map size.
+        If share_waypoints, an 8th channel is appended: sum over neighbors j of exp(-||x_g - w_j||^2 / r_s^2), with w_j the waypoint
+        received from neighbor j. Width r_s, because an agent at w_j senses the disc of radius r_s around it.
         '''
         own = np.exp(-self.grid_agents_dist()**2 / self.r_s**2)
         neighbors = np.zeros(self.size_world)
@@ -183,6 +203,11 @@ class MPC_CBF_Map_Unicycle:
         obs = np.stack([self.heatmap, self.cov_lvl, own,
                         np.full(self.size_world, np.cos(self.states[2])), np.full(self.size_world, np.sin(self.states[2])),
                         self.sensed_obstacle_cells().astype(float), neighbors])
+        if self.share_waypoints:
+            waypoints = np.zeros(self.size_world)
+            for w in self.neighbor_waypoints.values():
+                waypoints += np.exp(-((self.x_coord - w[0])**2 + (self.y_coord - w[1])**2) / self.r_s**2)
+            obs = np.concatenate([obs, waypoints[None]])
         return torch.tensor(obs, dtype=torch.float32, device=self.dev).unsqueeze(0)
 
     def get_discount_cost(self, costs):

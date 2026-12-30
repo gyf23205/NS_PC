@@ -147,7 +147,30 @@ class GridWorld(object):
         # else:
         #     return 0
         return np.mean(self.heatmap * self.cov_lvl)
-    
+
+    def mean_coverage(self):
+        '''
+        Heat-weighted mean coverage of the current state: (1/|G|) * sum_g h_g * c_g, over all grids G. Higher is better.
+        '''
+        return float(np.mean(self.heatmap * self.cov_lvl))
+
+    def cvar_uncovered(self, alpha=0.1):
+        '''
+        Tail metric of the current state: exact conditional value at risk CVaR_alpha of the empirical distribution of u_g = h_g * (1 - c_g). Lower is better.
+        With m = alpha*|G|, k = ceil(m), and u_(i) the i-th largest value: CVaR_alpha = [sum_{i<k} u_(i) + (m - k + 1) * u_(k)] / m.
+        When m is an integer, this is the mean of the m largest values.
+        alpha: Tail fraction in (0, 1].
+        '''
+        if not 0 < alpha <= 1:
+            raise ValueError(f'alpha must be in (0, 1], got {alpha}')
+        u = (self.heatmap * (1 - self.cov_lvl)).ravel()
+        m = alpha * u.size
+        # The tolerance stops rounding error in m from adding one cell when m is an integer
+        k = max(int(np.ceil(m - 1e-9)), 1)
+        top = np.partition(u, u.size - k)[u.size - k:]
+        # Same as the formula above: the k-th largest value (the minimum of top) keeps only its fractional weight
+        return float((top.sum() - (k - m) * top.min()) / m)
+
     def get_cost_explore(self):
         pos = np.stack([agent.states[0:2] for agent in self.agents], axis=0)
         pos_mean = np.mean(pos, axis=0)

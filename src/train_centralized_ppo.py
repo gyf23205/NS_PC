@@ -242,7 +242,7 @@ if __name__=='__main__':
     save = True
 
     # Initialize wandb
-    wandb.login(key='1888b9830153065d084181ffc29812cd1011b84b')
+    wandb.login(key=os.environ['WANDB_API_KEY'])
     wandb.init(project="NSPC", name="centralized-ppo" + date, config={
         "n_agents": n_agents,
         "epochs": epochs,

@@ -6,7 +6,7 @@ Work on one phase at a time. Each phase ends with its acceptance check passing a
 
 ## Phase 0: Housekeeping and metrics
 - Remove the hard-coded W&B key from `train_distributed_ppo.py` and read it from `WANDB_API_KEY`.
-- Add metric functions to `env.py`: weighted mean coverage `mean(h*c)`, and exact `CVaR_alpha` of `u = h*(1-c)` (the mean of the worst `ceil(alpha*|G|)` cells).
+- Add metric functions to `env.py`: weighted mean coverage `mean(h*c)`, and exact `CVaR_alpha` of `u = h*(1-c)` (the mean of the worst `alpha*|G|` cells, with a fractional weight on the last cell when `alpha*|G|` is not an integer).
 - Log both metrics in `train_distributed_ppo.py` and `test_distributed.py`.
 - Acceptance: a script that evaluates the existing PPO checkpoint on both metrics. I run it and record the numbers below.
 
@@ -42,4 +42,13 @@ Work on one phase at a time. Each phase ends with its acceptance check passing a
 - Whether gradients flow through the local (max-merged) maps or only through the world map.
 
 ## Status
-- Phase 0: not started
+- Phase 0: done (2026-11-03). Results below. Reproduce with `python src/eval_ppo.py --checkpoint results/saved_models/<model>.tar` in the `NS_PC` conda environment.
+
+### Phase 0 results (PPO checkpoint)
+Checkpoint: `model_agent4_epoch40_distributed_ppo_shuffled_clipped_2026-09-28_rw6_last.tar` (last epoch, not the best-reward checkpoint).
+Seeds 1–5, 3000 MPC steps per seed, sampled (not greedy) waypoints, hard sensing indicator. Each entry is the time average per seed, then the mean ± sample standard deviation over seeds. Higher is better for mean coverage. Lower is better for CVaR.
+
+| Metric | Whole rollout | Second half |
+|---|---|---|
+| Mean coverage `mean(h*c)` | 0.4140 ± 0.0018 | 0.4308 ± 0.0022 |
+| `CVaR_0.1` of `h*(1-c)` | 0.3591 ± 0.0141 | 0.2994 ± 0.0061 |

@@ -98,11 +98,16 @@ def test(world, n_steps):
         cov_lvls.append(np.copy(world.cov_lvl))
         xy_goals_all.append(np.stack([d['goal'] for d in decisions], axis=0))
         probs_all.append(np.stack([d['probs'] for d in decisions], axis=0))
+        mean_coverages.append(world.mean_coverage())
+        cvars_uncovered.append(world.cvar_uncovered(cvar_alpha))
 
         if (t + 1) % t_max == 0:
             cov_mean = world.get_cost_mean(thre=thre)
-            print(f'step {t+1}: cov_mean {cov_mean:.4f}, decisions {n_closed}, reached {n_reached / max(n_closed, 1):.2f}, dropped {n_blocked / max(n_closed, 1):.2f}')
+            print(f'step {t+1}: cov_mean {cov_mean:.4f}, mean_coverage {mean_coverages[-1]:.4f}, CVaR_{cvar_alpha} {cvars_uncovered[-1]:.4f}, '
+                  f'decisions {n_closed}, reached {n_reached / max(n_closed, 1):.2f}, dropped {n_blocked / max(n_closed, 1):.2f}')
             writer.add_scalar("Cost/mean", cov_mean, t + 1)
+            writer.add_scalar("Metric/mean_coverage", mean_coverages[-1], t + 1)
+            writer.add_scalar("Metric/cvar_uncovered", cvars_uncovered[-1], t + 1)
             writer.flush()
 
 
@@ -139,6 +144,7 @@ if __name__=='__main__':
     writer = SummaryWriter(log_dir='runs/overfitting/' + affix)
 
     thre = np.mean(heatmap * 0.3)
+    cvar_alpha = 0.1 # Tail fraction of the reported CVaR metric
 
 
     # MPC settings
@@ -164,7 +170,7 @@ if __name__=='__main__':
     save = True
 
     # # Initialize wandb
-    # wandb.login(key='1888b9830153065d084181ffc29812cd1011b84b')
+    # wandb.login(key=os.environ['WANDB_API_KEY'])
     # wandb.init(project="NSPC", name="distributed-ppo" + date, config={
     #     "n_agents": n_agents,
     #     "epochs": epochs,
@@ -203,9 +209,12 @@ if __name__=='__main__':
     cov_lvls = []
     xy_goals_all = []
     probs_all = []
+    mean_coverages = []
+    cvars_uncovered = []
 
     # Test
     test(world, epochs_test * t_max)
+    print(f'Time average over {len(mean_coverages)} steps: mean_coverage {np.mean(mean_coverages):.4f}, CVaR_{cvar_alpha} {np.mean(cvars_uncovered):.4f}')
     cat_states_list = [np.stack(c, axis=2) for c in cat_states_list] # (n_states, N+1, n_steps+1) per agent
 
 
@@ -214,7 +223,10 @@ if __name__=='__main__':
                 'cov_lvls': cov_lvls,
                 'xy_goals': xy_goals_all,
                 'probs': probs_all,
-                'obstacles': obstacles}
+                'obstacles': obstacles,
+                'mean_coverage': mean_coverages,
+                'cvar_uncovered': cvars_uncovered,
+                'cvar_alpha': cvar_alpha}
     
     with open(f'./results/traj_log/train_traj_' + affix + '.pkl', 'wb') as f:
         pickle.dump(log_dict, f)
